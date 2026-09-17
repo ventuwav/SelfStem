@@ -25,7 +25,10 @@ import {
   waveZoom, setWaveZoom, overviewRerenderFn,
 } from "./state.js";
 import { applyMix, nudgeAllLanePitches, resetAllLanePitches } from "./mixer.js";
-import { isDownbeatIndex, getBeats as getGridBeats, getBars as getGridBars } from "./beatgrid.js";
+import {
+  isDownbeatIndex, getBeats as getGridBeats, getBars as getGridBars,
+  getDownbeatTimes as getGridDownbeatTimes,
+} from "./beatgrid.js";
 import { computeCountIn } from "./metronome.js";
 import { t } from "./i18n.js";
 import { pitchBlockedKey } from "./pitchBus.js";
@@ -156,27 +159,23 @@ export function buildRuler(durationSec) {
 }
 
 // Bars a labelled tick must be spaced apart to stay readable; mirrors
-// MIN_TICK_PX's role for the time ruler above it.
+// MIN_TICK_PX's role for the time ruler above it. Only phrase-length marks
+// (8/16/32/64 bars) are ever labelled -- never every single bar or every
+// 2nd/4th one -- so the ruler always reads in the same units the section
+// classifier phrases in (app/structure_analyzer.py's phrase_lengths).
 const MIN_BAR_LABEL_PX = 40;
-const BAR_LABEL_LADDER = [1, 2, 4, 8, 16, 32, 64];
+const BAR_LABEL_LADDER = [8, 16, 32, 64];
 
-// Downbeats, not raw beats: for a 4/4 track this is one mark per bar, drawn
-// from the same beat grid the metronome and click track already use (see
-// isDownbeatIndex in beatgrid.js, which reads the meter -- including any
-// genuine meter *changes* -- from the sparse bar-change log the beat
-// tracker records, rather than assuming a fixed 4/4 for the whole track).
+// Downbeat times from the shared, stable source (beatgrid.js::getDownbeatTimes)
+// -- the same one barRangeForTime uses for manual-edit bar math, so the
+// ruler and the bar numbers a dragged/split/merged section gets never
+// disagree with each other.
 export function buildBarRuler(durationSec) {
   if (!barRulerEl) return;
   barRulerEl.innerHTML = "";
   if (!durationSec || durationSec <= 0) return;
 
-  const beats = getGridBeats();
-  if (beats.length < 2) return;
-
-  const downbeatTimes = [];
-  for (let i = 0; i < beats.length; i++) {
-    if (isDownbeatIndex(i)) downbeatTimes.push(beats[i]);
-  }
+  const downbeatTimes = getGridDownbeatTimes();
   if (downbeatTimes.length < 2) return;
 
   const contentWidthPx = barRulerEl.getBoundingClientRect().width || 0;
@@ -192,12 +191,17 @@ export function buildBarRuler(durationSec) {
   const frag = document.createDocumentFragment();
   for (let bar = 0; bar < downbeatTimes.length; bar++) {
     const leftPct = (downbeatTimes[bar] / durationSec) * 100;
-    const labeled = bar % labelEvery === 0;
+    const barNumber = bar + 1;
+    // Label on the displayed (1-indexed) bar number, not the 0-indexed
+    // position -- otherwise "every 16th bar from the start" reads as
+    // 1, 17, 33, 49, which isn't a multiple of 8/16/32/64 at all. This way
+    // the labels shown are always genuine multiples: 16, 32, 48, 64...
+    const labeled = barNumber % labelEvery === 0;
     const el = document.createElement("div");
     el.className = labeled ? "bar-tick labeled" : "bar-tick";
     el.style.left = `${leftPct}%`;
     if (labeled) {
-      el.innerHTML = `<span class="bar-tick-label">${bar + 1}</span>`;
+      el.innerHTML = `<span class="bar-tick-label">${barNumber}</span>`;
     }
     frag.appendChild(el);
   }
