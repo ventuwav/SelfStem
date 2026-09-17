@@ -27,7 +27,7 @@ from app.pipeline.collect import (
 from app.pipeline.download import download
 from app.pipeline.errors import classify_failure
 from app.pipeline.separate import separate
-from app.pipeline.structure import analyze_stems
+from app.pipeline.structure import analyze_stems, sections_from_structure
 
 logger = logging.getLogger("selfstem.pipeline")
 
@@ -260,8 +260,7 @@ def _run_common(job: Job, source: Path, job_dir: Path) -> None:
             # Reuse the established editable sections data model.  The full
             # evidence remains in structure.json; these are only its timeline
             # suggestions and are never written over manual changes.
-            colors = {"intro": "#4a7fff", "groove": "#00c8a0", "build": "#ff8a20", "drop": "#9a4aff", "breakdown": "#2ab8e8", "outro": "#00d4d4"}
-            sections = [{"id": f"structure-{item['id']:03d}", "name": str(item["label"]).title(), "start": item["start_time"], "end": item["end_time"], "color": colors.get(item["label"], "#8391a5"), "start_bar": item["start_bar"], "end_bar": item["end_bar"], "duration_bars": item["duration_bars"], "events": item["events"]} for item in structure["sections"]]
+            sections = sections_from_structure(structure)
             if sections and job.sections is None:
                 _set(job, sections=sections, sections_source="automatic")
         except JobCancelled:

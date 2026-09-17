@@ -41,7 +41,7 @@ from app.pipeline.collect import merge_stem_peaks, presence_for_split
 from app.pipeline.download import InvalidYouTubeURL, validate_youtube_url
 from app.pipeline.errors import classify_failure
 from app.pipeline.runner import _pipeline_lock
-from app.pipeline.structure import analyze_stems
+from app.pipeline.structure import analyze_stems, sections_from_structure
 from app.pipeline.vocal_split import split_vocals
 
 router = APIRouter(tags=["jobs"])
@@ -568,7 +568,12 @@ def get_structure(job_id: str) -> Response:
 
 @router.post("/{job_id}/structure")
 async def reanalyze_structure(job_id: str) -> dict:
-    """Re-run deterministic analysis without touching manually edited sections."""
+    """Re-run deterministic analysis and apply it to the job's editable
+    section list. A user hitting this endpoint (the "Analyze structure"
+    button, for a job that already finished separating without automatic
+    sections) is an explicit request to (re)populate the timeline -- unlike
+    the automatic pipeline stage, which only ever fills sections=None, this
+    always overwrites, including over a previous automatic or manual set."""
     job = registry_get(job_id)
     if job is None or job.status != "done" or job.duration_sec is None:
         raise HTTPException(status_code=404, detail="job not ready")
@@ -579,6 +584,25 @@ async def reanalyze_structure(job_id: str) -> dict:
         result = await asyncio.to_thread(analyze_stems, stems, job.duration_sec, bpm=job.bpm, key=job.key, scale=job.scale)
     except (OSError, ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=422, detail=f"structure analysis failed: {exc}") from exc
+
+    sections = sections_from_structure(result)
+    job_dir = (JOBS_DIR / job_id).resolve()
+    meta_path = job_dir / "metadata.json"
+    with _SECTIONS_WRITE_LOCK:
+        meta: dict = {}
+        try:
+            if meta_path.is_file():
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            meta["sections"] = sections
+            meta["sections_source"] = "automatic"
+            _write_json_atomic(meta_path, meta)
+        except (OSError, json.JSONDecodeError) as exc:
+            logger.exception("failed to write sections for %s: %s", job_id, exc)
+            raise HTTPException(status_code=500, detail="failed to save sections") from exc
+
+        _set(job, sections=sections, sections_source="automatic")
+        registry_persist(JOBS_DIR)
+
     return result
 
 

@@ -765,6 +765,10 @@ const en = {
   "sections.deleteAria": "Delete section",
   "sections.splitAria": "Split section at playhead",
   "sections.mergeAria": "Merge with next section",
+  "sections.analyze": "Analyze",
+  "sections.analyzeAria": "Analyze structure",
+  "sections.analyzing": "Analyzing…",
+  "sections.analyzeFailed": "Structure analysis failed",
   "sections.defaultName": "Section",
 
   // ── Playlist import confirm (static/js/playlist.js) ──

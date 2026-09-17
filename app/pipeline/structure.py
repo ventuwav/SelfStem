@@ -39,3 +39,36 @@ def analyze_stems(stems_dir: Path, duration: float, *, bpm: int | None = None, k
     temp.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     temp.replace(stems_dir / "structure.json")
     return result
+
+
+_SECTION_COLORS = {
+    "intro": "#4a7fff",
+    "groove": "#00c8a0",
+    "build": "#ff8a20",
+    "drop": "#9a4aff",
+    "breakdown": "#2ab8e8",
+    "outro": "#00d4d4",
+}
+_DEFAULT_SECTION_COLOR = "#8391a5"
+
+
+def sections_from_structure(structure: dict) -> list[dict]:
+    """Turn an analyze_stems() result into the editable-sections shape the
+    timeline UI and PATCH /sections API already use. Shared by the automatic
+    pipeline stage (runner.py) and the on-demand /structure re-analysis
+    endpoint (api/jobs.py) so the two never drift into producing a
+    differently-shaped section for the same analysis."""
+    return [
+        {
+            "id": f"structure-{item['id']:03d}",
+            "name": str(item["label"]).title(),
+            "start": item["start_time"],
+            "end": item["end_time"],
+            "color": _SECTION_COLORS.get(item["label"], _DEFAULT_SECTION_COLOR),
+            "start_bar": item["start_bar"],
+            "end_bar": item["end_bar"],
+            "duration_bars": item["duration_bars"],
+            "events": item["events"],
+        }
+        for item in structure["sections"]
+    ]

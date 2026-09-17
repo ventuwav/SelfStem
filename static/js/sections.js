@@ -49,6 +49,7 @@ export function initSections(trackId, sections, duration) {
     addBtn.addEventListener("click", () => _addSection());
   }
   _wireClearButton();
+  _wireAnalyzeButton();
 
   _render();
 }
@@ -394,6 +395,53 @@ function _disarmClear() {
   delete btn.dataset.armed;
   const label = btn.querySelector(".sections-clear-label");
   if (label) label.textContent = t("sections.clear");
+}
+
+// Re-runs the deterministic analyzer against this job's already-separated
+// stems and replaces whatever sections are currently shown -- an explicit,
+// opt-in re-analysis, so unlike the automatic pipeline stage it overwrites
+// even a previous manual or automatic set rather than only filling an empty
+// one (see reanalyze_structure's docstring in app/api/jobs.py).
+async function _analyzeStructure(btn) {
+  if (!_trackId || btn.disabled) return;
+  const label = btn.querySelector("span");
+  const originalLabel = label?.textContent;
+  btn.disabled = true;
+  if (label) label.textContent = t("sections.analyzing");
+  try {
+    const res = await fetch(`/api/jobs/${_trackId}/structure`, { method: "POST" });
+    if (!res.ok) {
+      const detail = await res.json().catch(() => null);
+      throw new Error(detail?.detail || res.statusText);
+    }
+    // The endpoint already persisted job.sections server-side; re-fetch the
+    // job so the ribbon renders exactly what was saved (start_bar/end_bar/
+    // events included) instead of re-deriving it client-side from the raw
+    // analysis response, which has a different shape.
+    const jobRes = await fetch(`/api/jobs/${_trackId}`, { cache: "no-store" });
+    const job = await jobRes.json();
+    initSections(_trackId, job.sections, _duration);
+  } catch (e) {
+    console.warn("[sections] analyze failed:", e);
+    if (label) {
+      label.textContent = t("sections.analyzeFailed");
+      setTimeout(() => { if (label) label.textContent = originalLabel; }, 2500);
+    }
+  } finally {
+    btn.disabled = false;
+    if (label && originalLabel && label.textContent === t("sections.analyzing")) {
+      label.textContent = originalLabel;
+    }
+  }
+}
+
+function _wireAnalyzeButton() {
+  const btn = document.getElementById("sectionsAnalyzeBtn");
+  if (!btn) return;
+  btn.classList.toggle("hidden", !_trackId || !(_duration > 0));
+  if (btn.dataset.sectionsWired) return;
+  btn.dataset.sectionsWired = "1";
+  btn.addEventListener("click", () => _analyzeStructure(btn));
 }
 
 function _wireClearButton() {
