@@ -851,7 +851,7 @@ export function destroyPlayer() {
   setLoopEnabled(false);
   setLoopStart(0);
   setLoopEnd(0);
-  setMasterVolume(0.5);
+  setMasterVolume(1);
   setTrackIndex({});
   applyWaveZoom();
   buildPresenceRuler(0);

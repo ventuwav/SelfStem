@@ -175,7 +175,7 @@ export function setVocalSplitMode(mode) {
 
 // Web Audio analysers for live VU meters.
 export let audioContext = null;
-export let masterVolume = 0.5; // mirrored from masterFader.value
+export let masterVolume = 1; // mirrored from masterFader.value; 1 = unity gain
 export const trackAnalysers = []; // index → { analyser, data, vuEl }
 export let vuRafId = null;
 

@@ -923,8 +923,8 @@ export function wireTransportButtons() {
     applyMix();
   });
   masterFader?.addEventListener("dblclick", () => {
-    masterFader.value = "0.5";
-    setMasterVolume(0.5);
+    masterFader.value = "1";
+    setMasterVolume(1);
     applyMix();
   });
   wireSpeedControl();

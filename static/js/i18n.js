@@ -423,6 +423,8 @@ const en = {
   "position.loopEndAria": "Loop end",
 
   "speed.group": "Speed",
+  "volume.group": "Volume",
+  "volume.ariaLabel": "Master volume",
   "pitch.group": "Global key",
   "pitch.resetTitle": "Put every lane back in the original key",
   "pitch.unavailable": "Transpose is not available for this track",
