@@ -33,6 +33,16 @@ class StructureConfig:
     riser_min_bars: int = 3
     impact_threshold: float = 0.55
     section_confidence_threshold: float = 0.45
+    # Macro-section grouping (classify_sections). A bar-accurate phrase
+    # boundary is not the same thing as a top-level section: electronic
+    # music repeats a groove for many phrases in a row with only small
+    # internal variation, and that run is one MAIN section, not one per
+    # phrase. min_macro_bars is the floor below which a classified region
+    # is treated as an internal change and folded into a neighbor rather
+    # than surfaced as its own top-level section.
+    min_macro_bars: int = 8
+    macro_state_low: float = 0.33
+    macro_state_high: float = 0.66
 
 
 DEFAULT_CONFIG = StructureConfig()
@@ -314,11 +324,83 @@ def _mean(items: list[dict], path: tuple[str, ...]) -> float:
     return float(np.mean(values)) if values else 0.0
 
 
-def classify_sections(features: list[dict], boundaries: list[int], change_scores: list[float]) -> list[dict]:
-    """Classify segments using transparent feature scores and confidence margins."""
+def _coarse_state(span: list[dict], config: StructureConfig) -> tuple[int, int, int]:
+    """A 3x3x3 bucketed (energy, drums, bass) fingerprint for GROUPING only --
+    never shown to the user. Two phrases with slightly different confidence
+    scores but the same coarse character (e.g. two "groove" phrases where the
+    only difference is a percussion fill) get the same fingerprint and merge
+    into one macro-section, rather than surfacing as separate top-level
+    sections the way exact-label equality would require."""
+
+    def bucket(value: float) -> int:
+        if value < config.macro_state_low:
+            return 0
+        if value < config.macro_state_high:
+            return 1
+        return 2
+
+    energy = _mean(span, ("master", "rms"))
+    drums = _mean(span, ("stems", "drums", "activity"))
+    bass = _mean(span, ("stems", "bass", "activity"))
+    return (bucket(energy), bucket(drums), bucket(bass))
+
+
+def _group_micro_regions(
+    features: list[dict], boundaries: list[int], config: StructureConfig
+) -> list[tuple[int, int]]:
+    """Turn phrase_boundaries()'s fine-grained boundaries into macro-section
+    boundaries: merge adjacent phrases with the same coarse fingerprint, then
+    fold any section still under min_macro_bars into a neighbor (an internal
+    change, not a structural one) -- except the very first/last region, which
+    may legitimately be a short intro/outro. This is a grouping step only:
+    it does not touch detect_changes/phrase_boundaries (segmentation) or the
+    per-bar features themselves, just how the resulting spans are bundled
+    before classify_sections labels them."""
+    spans = list(zip(boundaries, boundaries[1:], strict=False))
+    if not spans:
+        return spans
+    groups: list[list[int]] = [[start, end] for start, end in spans]
+
+    def fingerprint(start: int, end: int) -> tuple[int, int, int]:
+        return _coarse_state(features[start:end], config)
+
+    # Fixed point: merging two groups (either pass below) can newly align a
+    # group's fingerprint with a neighbor it didn't match before it grew, or
+    # newly drop it under min_macro_bars, so both passes repeat until neither
+    # changes anything -- a single pass over each would leave e.g. an X-Y-X
+    # run with Y absorbed into the first X as two still-separate X groups
+    # instead of the one macro-section they actually are.
+    changed = True
+    while changed:
+        changed = False
+
+        merged: list[list[int]] = [groups[0]]
+        for start, end in groups[1:]:
+            if fingerprint(*merged[-1]) == fingerprint(start, end):
+                merged[-1][1] = end
+                changed = True
+            else:
+                merged.append([start, end])
+        groups = merged
+
+        for index in range(1, len(groups) - 1):
+            start, end = groups[index]
+            if end - start < config.min_macro_bars:
+                groups[index - 1][1] = end
+                del groups[index]
+                changed = True
+                break
+
+    return [(start, end) for start, end in groups]
+
+
+def classify_sections(features: list[dict], boundaries: list[int], change_scores: list[float], config: StructureConfig = DEFAULT_CONFIG) -> list[dict]:
+    """Group phrase boundaries into macro-sections, then classify each one
+    using transparent feature scores and confidence margins."""
     result = []
     total = max(1, len(features))
-    for start, end in zip(boundaries, boundaries[1:], strict=False):
+    macro_boundaries = _group_micro_regions(features, boundaries, config)
+    for start, end in macro_boundaries:
         span = features[start:end]
         energy = _mean(span, ("master", "rms")); drums = _mean(span, ("stems", "drums", "activity")); bass = _mean(span, ("stems", "bass", "activity"))
         onset = _mean(span, ("master", "onset_density")); high = _mean(span, ("stems", "drums", "high_energy"))
@@ -330,15 +412,17 @@ def classify_sections(features: list[dict], boundaries: list[int], change_scores
             "outro": (1 - energy) * 0.4 + max(0, -slope) * 0.4 + (0.25 if end >= total else 0),
             "build": max(0, slope) * 0.5 + onset * 0.2 + high * 0.2 + prior_change * 0.1,
             "drop": energy * 0.35 + drums * 0.25 + bass * 0.25 + onset * 0.15 + prior_change * 0.15,
-            "breakdown": (1 - drums) * 0.35 + (1 - bass) * 0.3 + (1 - energy) * 0.25,
-            "groove": drums * 0.4 + bass * 0.35 + energy * 0.15 + (1 - min(1, abs(slope) * 3)) * 0.1,
+            "break": (1 - drums) * 0.35 + (1 - bass) * 0.3 + (1 - energy) * 0.25,
+            "main": drums * 0.4 + bass * 0.35 + energy * 0.15 + (1 - min(1, abs(slope) * 3)) * 0.1,
         }
         ordered = sorted(scores.items(), key=lambda item: item[1], reverse=True)
         label, score = ordered[0]; margin = score - ordered[1][1]
         result.append({"label": label, "confidence": round(float(np.clip(score * 0.7 + margin * 0.3, 0, 1)), 3), "start_index": start, "end_index": end})
-    # Adjacent phrase-sized segments classified with the same label are one
-    # continuous section, not several -- merge them, weighting confidence by
-    # bar span so a long confident run isn't diluted by a short uncertain one.
+    # Adjacent macro-sections that still landed on the same label (grouping
+    # is on coarse fingerprint, classification is on the finer score dict, so
+    # this can still happen) are one continuous section, not two -- merge
+    # them, weighting confidence by bar span so a long confident run isn't
+    # diluted by a short uncertain one.
     merged: list[dict] = []
     for entry in result:
         if merged and merged[-1]["label"] == entry["label"]:
@@ -385,7 +469,7 @@ def analyze_audio(master: np.ndarray, sr: int, duration: float, beat_times: Iter
     """Run the complete deterministic DSP pipeline on decoded local audio."""
     result = empty_analysis(duration=duration, beat_times=beat_times, downbeat_times=downbeat_times, bpm=bpm, key=key, scale=scale, config=config)
     features = add_activity(extract_bar_features(master, sr, result["grid"]["bars"], stems))
-    changes = detect_changes(features, config); boundaries = phrase_boundaries(changes, config); regions = classify_sections(features, boundaries, changes)
+    changes = detect_changes(features, config); boundaries = phrase_boundaries(changes, config); regions = classify_sections(features, boundaries, changes, config)
     events = detect_events(features, config)
     result["features"] = features; result["change_scores"] = changes; result["events"] = events
     result["sections"] = [{"id": index + 1, "label": region["label"], "start_bar": features[region["start_index"]]["bar"], "end_bar": features[region["end_index"] - 1]["bar"], "duration_bars": region["end_index"] - region["start_index"], "start_time": result["grid"]["bars"][region["start_index"]]["start_time"], "end_time": result["grid"]["bars"][region["end_index"] - 1]["end_time"], "confidence": region["confidence"], "elements": [name for name, value in features[region["start_index"]].get("stems", {}).items() if value.get("active")], "events": [event for event in events if region["start_index"] < event.get("bar", event.get("bar_start", 0)) <= region["end_index"]]} for index, region in enumerate(regions)]

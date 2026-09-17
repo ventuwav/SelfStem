@@ -43,10 +43,10 @@ def analyze_stems(stems_dir: Path, duration: float, *, bpm: int | None = None, k
 
 _SECTION_COLORS = {
     "intro": "#4a7fff",
-    "groove": "#00c8a0",
+    "main": "#00c8a0",
     "build": "#ff8a20",
     "drop": "#9a4aff",
-    "breakdown": "#2ab8e8",
+    "break": "#2ab8e8",
     "outro": "#00d4d4",
 }
 _DEFAULT_SECTION_COLOR = "#8391a5"
