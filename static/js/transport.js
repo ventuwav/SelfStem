@@ -743,6 +743,16 @@ export function syncRulerScroll() {
   if (barRulerEl && waveScroll) {
     barRulerEl.style.transform = `translateX(${-waveScroll.scrollLeft}px)`;
   }
+  // The sections ribbon lives above .wave-scroll, same as the ruler and bar
+  // strip, so it needs the same scrollLeft-driven translate or it never
+  // moves: at any zoom past 1x every section past the first screenful
+  // (e.g. an early "intro") was permanently offscreen with no way to
+  // reach it, since .daw-sections-area's own overflow:hidden clips at its
+  // own scrollLeft of 0, which nothing was ever changing.
+  const sectionsArea = document.getElementById("daw-sections");
+  if (sectionsArea && waveScroll) {
+    sectionsArea.style.transform = `translateX(${-waveScroll.scrollLeft}px)`;
+  }
 }
 
 export function applyWaveZoom() {

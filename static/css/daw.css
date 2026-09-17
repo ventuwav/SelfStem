@@ -1550,9 +1550,39 @@ input, textarea { font-family: inherit; }
   overflow: hidden;
   user-select: none;
 }
-.section-detail { grid-column: 2; padding: 4px 8px 7px; color: var(--muted); font-size: 11px; display: grid; gap: 2px; }
+/* Sections must track the zoomed timeline width and scroll with it exactly
+   like the ruler does (see .daw .lanes-ruler-time above) -- without this
+   the ribbon always shows the whole track compressed into view instead of
+   scrolling in step with the waveform beneath it, so at any zoom past 1x
+   sections past the visible width (e.g. an early "intro") are unreachable. */
+.daw .daw-sections-area {
+  width: calc(100% * var(--zoom, 1));
+}
+/* Floating popover, not a layout participant -- it used to carry
+   grid-column: 2 from a leftover grid-layout assumption this ribbon
+   (display: flex) never actually had, so it rendered as an unconstrained
+   flex item and grew to fill the whole studio with every event listed. */
+.section-detail {
+  position: absolute;
+  top: 100%;
+  right: 8px;
+  z-index: 20;
+  margin-top: 4px;
+  width: 260px;
+  max-height: min(60vh, 420px);
+  overflow-y: auto;
+  padding: 8px 10px 9px;
+  color: var(--muted);
+  font-size: 11px;
+  display: grid;
+  gap: 2px;
+  background: var(--bg-1, #14161c);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+}
 .section-detail strong { color: var(--text); font-size: 12px; }
-.section-detail small { font-size: 10px; }
+.section-detail small { font-size: 10px; line-height: 1.6; }
 .section-detail.hidden { display: none; }
 
 /* Section blocks (sections.js populates) */
