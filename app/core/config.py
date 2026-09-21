@@ -308,6 +308,15 @@ if BEAT_DETECTOR not in ("auto", "model", "librosa"):
 # TORCH_HOME (which configure_portable_environment points at MODELS_DIR).
 BEAT_MODEL_CHECKPOINT = os.environ.get("SELFSTEM_BEAT_MODEL", "").strip() or "final0"
 
+# Whether to try a track's own Rekordbox analysis (see
+# app/pipeline/rekordbox_beatgrid.py) before running beat detection at all.
+# "off" skips the local-database lookup entirely -- useful in CI/deploy
+# environments where pyrekordbox and a Rekordbox install are never present
+# and there is no point probing for them on every job.
+REKORDBOX_BEATGRID = os.environ.get("SELFSTEM_REKORDBOX_BEATGRID", "").strip().lower() or "auto"
+if REKORDBOX_BEATGRID not in ("auto", "off"):
+    REKORDBOX_BEATGRID = "auto"
+
 BEATGRID_SR = 22050
 BEATGRID_HOP = 512
 # Interior gaps: the model only emits beats where it hears them, so a section

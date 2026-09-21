@@ -97,6 +97,13 @@ dev = [
     "pytest-asyncio>=0.24",
     "httpx>=0.27",
 ]
+# Optional, not a base dependency: only benefits a user who runs Rekordbox
+# locally and has already analyzed the source track there (see
+# app/pipeline/rekordbox_beatgrid.py). Absent, the feature no-ops and beat
+# detection falls back to beat_this/librosa as if it were never installed.
+rekordbox = [
+    "pyrekordbox>=0.4",
+]
 
 [build-system]
 requires = ["hatchling", "hatch-vcs"]

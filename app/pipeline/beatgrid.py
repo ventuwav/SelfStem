@@ -48,6 +48,7 @@ from app.core.config import (
 )
 from app.pipeline.analyze import _load_audio_ffmpeg
 from app.pipeline.beat_detect import detect as detect_beats
+from app.pipeline.rekordbox_beatgrid import find_beat_grid
 
 logger = logging.getLogger("selfstem.beatgrid")
 
@@ -602,8 +603,16 @@ def _grid_confidence(beats: list[float], onsets: object, tol: float) -> int:
     return int(round(float((nearest <= tol).mean()) * 100))
 
 
-def compute_beat_grid(stems_dir: Path) -> dict | None:
+def compute_beat_grid(stems_dir: Path, title: str | None = None) -> dict | None:
     """Detect beat times across the full track and write `stems/beats.json`.
+
+    When `title` (the job's display title, which for a local upload is its
+    filename with the extension stripped -- see app/api/jobs.py) matches a
+    track already analyzed in the user's local Rekordbox library, that
+    track's own beat grid is used in place of running beat_this/librosa --
+    see rekordbox_beatgrid.py. Everything downstream of the initial beat
+    times (refinement, gap-filling, consistency, edge extension, bar marks)
+    runs unchanged either way.
 
     Returns the grid dict on success, None on any failure. Never raises --
     a missing beat grid degrades the click track, it must not fail the job.
@@ -636,11 +645,19 @@ def compute_beat_grid(stems_dir: Path) -> dict | None:
         onset_env = librosa.onset.onset_strength(
             y=y, sr=sr, hop_length=BEATGRID_HOP, aggregate=np.median
         )
-        if not np.any(onset_env):
-            logger.warning("beatgrid: flat onset envelope for %s (silent stem?)", source.name)
-            return None
 
-        beat_times, downbeat_times, detector = detect_beats(y, sr, onset_env)
+        rekordbox_grid = find_beat_grid(title)
+        if rekordbox_grid is not None:
+            beat_times, downbeat_times = rekordbox_grid
+            detector = "rekordbox"
+        else:
+            # Only gated for the detected path: a locally quiet or sparse
+            # stem tells us nothing about whether Rekordbox's own grid (an
+            # independent analysis of the original track) is trustworthy.
+            if not np.any(onset_env):
+                logger.warning("beatgrid: flat onset envelope for %s (silent stem?)", source.name)
+                return None
+            beat_times, downbeat_times, detector = detect_beats(y, sr, onset_env)
         beats = _sanitize(beat_times, duration)
         if len(beats) < _MIN_BEATS:
             logger.warning("beatgrid: only %d beats detected -- discarding", len(beats))

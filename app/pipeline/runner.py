@@ -236,7 +236,7 @@ def _run_common(job: Job, source: Path, job_dir: Path) -> None:
     # metronome. compute_beat_grid never raises, but the guard stays so a
     # future change there can't take the whole pipeline down with it.
     try:
-        compute_beat_grid(stems_dir)
+        compute_beat_grid(stems_dir, title=job.title)
     except Exception:
         logger.exception("beat grid stage failed for job %s", job.id)
     mark = _lap(job, "beatgrid", mark)

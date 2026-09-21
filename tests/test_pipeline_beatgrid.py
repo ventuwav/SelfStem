@@ -424,6 +424,93 @@ def test_writes_beats_json_atomically(stems_dir):
     assert json.loads(out.read_text()) == grid
 
 
+# --- compute_beat_grid: rekordbox import ------------------------------------
+
+
+def _write_silent_wav(path, seconds: float, sr: int = SR) -> None:
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(sr)
+        w.writeframes(b"\x00\x00" * int(seconds * sr))
+
+
+def test_rekordbox_grid_is_used_when_available(stems_dir, monkeypatch):
+    from app.pipeline import beatgrid as beatgrid_mod
+
+    # Silent stem: audio-only detection has nothing to find here at all.
+    _write_silent_wav(stems_dir / "drums.wav", seconds=20.0)
+
+    beats = [i * 0.5 for i in range(40)]
+    downbeats = beats[::4]
+    monkeypatch.setattr(beatgrid_mod, "find_beat_grid", lambda title: (beats, downbeats))
+
+    grid = compute_beat_grid(stems_dir, title="Some Track")
+    assert grid is not None
+    assert grid["detector"] == "rekordbox"
+    assert grid["bpm"] == pytest.approx(120.0)
+    assert grid["bars"] == [{"beat": 0, "beats_per_bar": 4}]
+
+
+def test_rekordbox_grid_bypasses_the_silence_guard(stems_dir, monkeypatch):
+    """The whole point: a track's own Rekordbox analysis does not depend on
+    whether *this* job's separated stem has strong drums."""
+    from app.pipeline import beatgrid as beatgrid_mod
+
+    _write_silent_wav(stems_dir / "drums.wav", seconds=20.0)
+    monkeypatch.setattr(beatgrid_mod, "find_beat_grid", lambda title: None)
+    assert compute_beat_grid(stems_dir, title="Some Track") is None, (
+        "sanity check: silence must still fail without a rekordbox match"
+    )
+
+    monkeypatch.setattr(
+        beatgrid_mod, "find_beat_grid", lambda title: ([i * 0.5 for i in range(40)], [])
+    )
+    assert compute_beat_grid(stems_dir, title="Some Track") is not None
+
+
+def test_falls_back_to_detection_without_a_rekordbox_match(stems_dir, monkeypatch):
+    from app.pipeline import beatgrid as beatgrid_mod
+
+    _write_click_wav(stems_dir / "drums.wav", bpm=120.0, seconds=20.0)
+    monkeypatch.setattr(beatgrid_mod, "find_beat_grid", lambda title: None)
+
+    grid = compute_beat_grid(stems_dir, title="Untracked Track")
+    assert grid is not None
+    assert grid["detector"] != "rekordbox"
+
+
+def test_title_is_passed_through_to_the_rekordbox_lookup(stems_dir, monkeypatch):
+    from app.pipeline import beatgrid as beatgrid_mod
+
+    _write_click_wav(stems_dir / "drums.wav", bpm=120.0, seconds=20.0)
+    seen = []
+    monkeypatch.setattr(
+        beatgrid_mod, "find_beat_grid", lambda title: seen.append(title) or None
+    )
+    compute_beat_grid(stems_dir, title="My Track")
+    assert seen == ["My Track"]
+
+
+def test_title_defaults_to_none(stems_dir, monkeypatch):
+    """compute_beat_grid's title param defaults to None -- every caller that
+    predates this feature (and every other test in this file, which omits
+    it) must keep working exactly as before. The real find_beat_grid
+    short-circuits on a falsy title before ever touching the database (see
+    test_rekordbox_beatgrid.py); this only pins what beatgrid.py itself
+    passes through."""
+    from app.pipeline import beatgrid as beatgrid_mod
+
+    _write_click_wav(stems_dir / "drums.wav", bpm=120.0, seconds=20.0)
+    called = []
+    monkeypatch.setattr(
+        beatgrid_mod, "find_beat_grid", lambda title: called.append(title) or None
+    )
+    grid = compute_beat_grid(stems_dir)
+    assert grid is not None
+    assert called == [None]
+
+
 # --- compute_beat_grid: source selection + failure modes -------------------
 
 
