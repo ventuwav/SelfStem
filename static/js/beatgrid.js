@@ -33,12 +33,26 @@ const SNAP_MAX_SEC = 0.06;
 // lines and anchors draw. 4 px is roughly where adjacent lines stop being
 // separable, and drawing past it hides the waveform the user is editing against.
 const DENSE_MIN_PX = 4;
+// Bar lines are exempt from the per-line dedup below (a real bar boundary
+// should never be silently dropped) -- but that exemption means the density
+// fallback above doesn't help them: at low zoom, a whole track's worth of
+// bars (a 7-minute track is 100+) still gets drawn one every 4 beats into
+// however many pixels are visible, which looks like a solid wall no
+// different from the doubled-bar-line bug this was meant to fix.
+//
+// These MUST match transport.js's BAR_LABEL_LADDER / MIN_BAR_LABEL_PX
+// exactly (not just "a similar idea") -- a line drawn here for a bar the
+// ruler doesn't number reads as noise, not signal. Duplicated rather than
+// imported to avoid a transport.js <-> beatgrid.js circular import (transport
+// already imports from beatgrid).
+const BAR_LINE_LADDER = [8, 16, 32, 64];
+const MIN_BAR_LINE_PX = 40;
 const UNDO_DEPTH = 100;
 const SAVE_DEBOUNCE_MS = 700;
 
 const COLORS = {
   beat: "rgba(148,163,184,0.30)",
-  bar: "rgba(74,140,255,0.85)",
+  bar: "rgba(200,205,215,0.55)",
   anchor: "#e8c840",
   hover: "#ffffff",
   onset: "rgba(0,200,160,0.35)",
@@ -369,13 +383,39 @@ function _render() {
   const spacingPx = w / Math.max(1, _beats.length);
   const beatsVisible = spacingPx >= DENSE_MIN_PX;
 
+  const totalBars = Math.max(1, Math.ceil(_beats.length / BAR_STRIDE_BEATS));
+  const pxPerBar = w / totalBars;
+  let barEvery = BAR_LINE_LADDER[BAR_LINE_LADDER.length - 1];
+  for (const n of BAR_LINE_LADDER) {
+    if (n * pxPerBar >= MIN_BAR_LINE_PX) { barEvery = n; break; }
+  }
+
   const minPx = 2;
   let lastX = -Infinity;
   for (let i = 0; i < _beats.length; i++) {
     const x = Math.round(_timeToFrac(_beats[i]) * w) + 0.5;
-    const isBar = _bars.some((b) => b.beat === i)
-      || (_bars.length > 0 && _isDownbeat(i));
+    // Fixed stride, not _isDownbeat() -- this is bar COUNTING (how many bar
+    // lines does the user see), which must agree with the ruler above it;
+    // _isDownbeat() intentionally still follows the noisy per-region meter
+    // log, which is fine for the metronome's accent but would visibly
+    // double the bar lines here on a track with a false meter-change read.
+    // barEvery thins WHICH of those correctly-counted bar lines get drawn,
+    // same idea as the ruler's label ladder -- the count and the drawing
+    // density are two different problems, fixed separately.
+    // +1 to match transport.js's own `barNumber = bar + 1` (the ruler is
+    // 1-indexed for display -- bar 1, bar 2, ... -- not 0-indexed). Thinning
+    // by the raw 0-indexed loop position instead picks bar 17/33/49/... where
+    // the ruler picks 16/32/48/..., a consistent one-bar offset between the
+    // line and the number it's supposed to sit under.
+    const barNumber = i / BAR_STRIDE_BEATS + 1;
+    const isBar = i % BAR_STRIDE_BEATS === 0 && barNumber % barEvery === 0;
     const isAnchor = _anchors.has(i);
+    // Passive view (not editing) is a bar grid, not a beat grid -- individual
+    // beats are only useful while actively dragging/inserting/deleting them,
+    // which needs _editing anyway. Showing them passively is the same "too
+    // much detail to read at a glance" problem the bar-line density ladder
+    // above already exists to solve, just at the next level down.
+    if (!isBar && !isAnchor && !_editing) continue;
     if (!isBar && !isAnchor && !beatsVisible) continue;
     if (!isBar && !isAnchor && x - lastX < minPx) continue;
     lastX = x;
@@ -413,6 +453,13 @@ function _isDownbeat(i) {
   // (bug: a first mark at ~beat 65 meant beats 0-64 never accented and never
   // got a bar number, dropping the intro from both the metronome and the
   // bar-number ruler/manual-editing bar math).
+  //
+  // Deliberately still trusts this noisy log, unlike getDownbeatTimes()
+  // below: this only drives the metronome's accent click (a listener notices
+  // an occasional missed accent, not a doubled bar COUNT), so per-region
+  // meter tracking is worth the noise here. Canvas bar-line rendering in
+  // _render() must NOT call this -- it needs the same fixed stride as the
+  // ruler, or the two visibly disagree on how many bars there are.
   let mark = _bars[0];
   for (const b of _bars) {
     if (b.beat <= i) mark = b;
@@ -519,6 +566,11 @@ export function initBeatGrid({ jobId, grid, duration, onChange }) {
   _canvas = document.getElementById("beatgrid-canvas");
   if (!_host || !_canvas) return false;
 
+  // Shown passively as soon as a track's grid loads, not only once the
+  // editor opens -- destroyBeatGrid() re-hides it when there's no track.
+  _canvas.classList.remove("hidden");
+  _canvas.style.pointerEvents = "none";
+
   _canvas.addEventListener("pointermove", _onPointerMove);
   _canvas.addEventListener("pointerdown", _onPointerDown);
   _canvas.addEventListener("pointerup", _onPointerUp);
@@ -571,7 +623,11 @@ export function destroyBeatGrid() {
 export function setBeatGridEditing(on) {
   _editing = !!on;
   if (!_canvas) return;
-  _canvas.classList.toggle("hidden", !_editing);
+  // The grid itself stays visible whether or not the editor is open -- it's
+  // the read-only reference for checking beat/bar alignment against the
+  // waveform at a glance. Only interactivity (dragging, click-to-insert,
+  // the onset snap ticks and hover/anchor highlighting inside _render())
+  // is gated by editing mode.
   _canvas.style.pointerEvents = _editing ? "auto" : "none";
   if (!_editing) { _hoverIdx = -1; _dragIdx = -1; flushBeatGrid(); }
   _render();

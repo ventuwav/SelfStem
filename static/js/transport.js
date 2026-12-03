@@ -195,13 +195,15 @@ export function buildBarRuler(durationSec) {
     // Label on the displayed (1-indexed) bar number, not the 0-indexed
     // position -- otherwise "every 16th bar from the start" reads as
     // 1, 17, 33, 49, which isn't a multiple of 8/16/32/64 at all. This way
-    // the labels shown are always genuine multiples: 16, 32, 48, 64...
+    // the labels shown are always genuine multiples, cycling within a
+    // 64-bar phrase: 16, 32, 48, 64, 16...
     const labeled = barNumber % labelEvery === 0;
     const el = document.createElement("div");
     el.className = labeled ? "bar-tick labeled" : "bar-tick";
     el.style.left = `${leftPct}%`;
     if (labeled) {
-      el.innerHTML = `<span class="bar-tick-label">${barNumber}</span>`;
+      const displayedBarNumber = ((barNumber - 1) % 64) + 1;
+      el.innerHTML = `<span class="bar-tick-label">${displayedBarNumber}</span>`;
     }
     frag.appendChild(el);
   }
@@ -749,7 +751,7 @@ export function syncRulerScroll() {
   // (e.g. an early "intro") was permanently offscreen with no way to
   // reach it, since .daw-sections-area's own overflow:hidden clips at its
   // own scrollLeft of 0, which nothing was ever changing.
-  const sectionsArea = document.getElementById("daw-sections");
+  const sectionsArea = document.getElementById("daw-sections-track");
   if (sectionsArea && waveScroll) {
     sectionsArea.style.transform = `translateX(${-waveScroll.scrollLeft}px)`;
   }

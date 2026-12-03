@@ -1550,12 +1550,14 @@ input, textarea { font-family: inherit; }
   overflow: hidden;
   user-select: none;
 }
-/* Sections must track the zoomed timeline width and scroll with it exactly
-   like the ruler does (see .daw .lanes-ruler-time above) -- without this
-   the ribbon always shows the whole track compressed into view instead of
-   scrolling in step with the waveform beneath it, so at any zoom past 1x
-   sections past the visible width (e.g. an early "intro") are unreachable. */
-.daw .daw-sections-area {
+/* Match the zoomed waveform width so sections stay aligned; JS translates
+   it by scrollLeft. Left-anchored (right: auto) so width drives the size. */
+.daw-sections-track {
+  position: absolute;
+  inset: 0;
+}
+.daw .daw-sections-track {
+  right: auto;
   width: calc(100% * var(--zoom, 1));
 }
 /* Floating popover, not a layout participant -- it used to carry

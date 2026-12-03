@@ -118,7 +118,8 @@ def build_bar_grid(
         return []
     meter = beats_per_bar or detect_beats_per_bar(beats, downbeat_times)
     meter = max(1, int(meter))
-    starts: list[float] = [0.0] if beats[0] > 1e-3 else []
+    interval = median([right - left for left, right in zip(beats, beats[1:], strict=False)])
+    starts: list[float] = [0.0] if beats[0] >= interval * 0.15 else []
 
     downbeats = _finite_sorted(downbeat_times)
     matched = [beat for beat in beats if any(abs(beat - downbeat) <= 0.08 for downbeat in downbeats)]
@@ -130,7 +131,6 @@ def build_bar_grid(
     if not starts:
         return []
 
-    interval = median([right - left for left, right in zip(beats, beats[1:], strict=False)])
     bars: list[dict[str, float | int]] = []
     for index, start in enumerate(starts, start=1):
         end = starts[index] if index < len(starts) else min(duration, start + meter * interval)
@@ -394,19 +394,148 @@ def _group_micro_regions(
     return [(start, end) for start, end in groups]
 
 
+def _merge_undersized_leading_edge(
+    features: list[dict], macro_boundaries: list[tuple[int, int]], config: StructureConfig
+) -> list[tuple[int, int]]:
+    """Reunite the first macro-group with the next when it's undersized and
+    the two aren't really separated by anything.
+
+    The first group is protected from the min_macro_bars fold in
+    _group_micro_regions -- correctly so, since a genuinely short real intro
+    must survive on its own. But that protection has a blind spot: a smooth,
+    gradually building intro can drift across one of _coarse_state's bucket
+    edges (macro_state_low/high) purely by chance, with no real jump in the
+    audio at that bar. Fingerprint-merging requires an exact bucket match, so
+    that drift alone is enough to wall the first few bars off forever as
+    their own tiny group. If there's no real transition at the boundary (the
+    last bar of the first group and the first bar of the next read as
+    essentially the same energy), it's the same section, not two.
+    """
+    if len(macro_boundaries) <= 1:
+        return list(macro_boundaries)
+    start0, end0 = macro_boundaries[0]
+    if end0 - start0 >= config.min_macro_bars:
+        return list(macro_boundaries)
+    start1, end1 = macro_boundaries[1]
+    last_of_first = _mean(features[end0 - 1 : end0], ("master", "rms"))
+    first_of_next = _mean(features[start1 : start1 + 1], ("master", "rms"))
+    if abs(first_of_next - last_of_first) >= config.energy_change_threshold:
+        return list(macro_boundaries)  # a real jump -- leave the short first group alone
+    return [(start0, end1)] + list(macro_boundaries[2:])
+
+
+def _split_leading_buildup(
+    features: list[dict], macro_boundaries: list[tuple[int, int]], config: StructureConfig
+) -> list[tuple[int, int]]:
+    """Carve a genuine gradual buildup off the front of the first macro-group.
+
+    A real intro (bass/atmosphere ramping in from near-silence before the
+    beat locks in) is made of many bar-to-bar changes too small and too
+    noisy, individually, to survive as their own regions -- so the normal
+    grouping pass folds the whole ramp into whatever comes after it, and no
+    Intro is ever detected. Rather than touch that grouping algorithm (whose
+    fold+refingerprint interaction is doing real, hard-to-reproduce
+    consolidation work elsewhere), this looks only at the very first
+    resulting group, and only asks: does it start well below its own
+    settled/plateau energy and then climb to that plateau and hold it for a
+    real stretch? If so, split there. A track that already opens at
+    essentially its own plateau energy (no genuine ramp) is left untouched.
+    """
+    if not macro_boundaries:
+        return list(macro_boundaries)
+    start, end = macro_boundaries[0]
+    span_len = end - start
+    if span_len < config.min_macro_bars * 2:
+        return list(macro_boundaries)
+
+    energies = [_mean(features[i : i + 1], ("master", "rms")) for i in range(start, end)]
+    settled = sum(energies[-config.min_macro_bars :]) / config.min_macro_bars
+    if settled <= 1e-6:
+        return list(macro_boundaries)  # nothing to ramp toward -- leave silence handling to _merge_silent_edges
+    lead = sum(energies[:2]) / 2
+    if lead >= 0.5 * settled or lead >= 0.5:
+        return list(macro_boundaries)  # already opens near its own plateau -- no real ramp
+
+    plateau_floor = 0.7 * settled
+    split_at = None
+    for i in range(len(energies) - config.min_macro_bars + 1):
+        if all(value >= plateau_floor for value in energies[i : i + config.min_macro_bars]):
+            split_at = i
+            break
+    if split_at is None or split_at < 4 or (span_len - split_at) < config.min_macro_bars:
+        return list(macro_boundaries)
+
+    split_index = start + split_at
+    return [(start, split_index), (split_index, end)] + list(macro_boundaries[1:])
+
+
+def _merge_silent_edges(
+    features: list[dict], macro_boundaries: list[tuple[int, int]], config: StructureConfig
+) -> list[tuple[int, int, int, int]]:
+    """Absorb true digital silence at the track's outer macro boundaries.
+
+    Quiet musical passages remain eligible for classification: this guard is
+    deliberately limited to the first and last groups. Silence is judged on
+    master energy alone -- a per-stem "every stem must also be near zero"
+    check looks stricter but is unreliable in practice: extract_bar_features
+    and add_activity() both normalize stem loudness per-track (percentile
+    floor/ceiling), so a stem that's sparse across the WHOLE track (e.g. an
+    occasional piano or guitar hit) has a narrow floor-to-ceiling range, and
+    ordinary noise-floor residue during genuine silence can normalize to a
+    non-trivial "activity" reading purely from that narrow range -- not from
+    anything actually audible. Master rms is never stem-normalized this way:
+    if the full mix reads as silent, nothing in it can be genuinely audible,
+    regardless of what a normalized-into-noise stem reading claims.
+    Each returned tuple is ``(display_start, display_end, feature_start,
+    feature_end)``: the display range retains absorbed silence, while the
+    feature range omits it from classification.
+    """
+    del config  # Kept in the helper signature with the other grouping stages.
+    silence_epsilon = 0.02
+
+    def is_silent(start: int, end: int) -> bool:
+        span = features[start:end]
+        return bool(span) and _mean(span, ("master", "rms")) < silence_epsilon
+
+    groups = [(start, end, start, end) for start, end in macro_boundaries]
+    if len(groups) <= 1:
+        return groups
+
+    if is_silent(*groups[0][:2]):
+        silent_start, _, _, _ = groups[0]
+        _, second_end, second_feature_start, second_feature_end = groups[1]
+        groups[1] = (silent_start, second_end, second_feature_start, second_feature_end)
+        del groups[0]
+
+    if len(groups) > 1 and is_silent(*groups[-1][:2]):
+        previous_start, _, previous_feature_start, previous_feature_end = groups[-2]
+        last_end = groups[-1][1]
+        groups[-2] = (previous_start, last_end, previous_feature_start, previous_feature_end)
+        del groups[-1]
+
+    return groups
+
+
 def classify_sections(features: list[dict], boundaries: list[int], change_scores: list[float], config: StructureConfig = DEFAULT_CONFIG) -> list[dict]:
     """Group phrase boundaries into macro-sections, then classify each one
     using transparent feature scores and confidence margins."""
     result = []
     total = max(1, len(features))
     macro_boundaries = _group_micro_regions(features, boundaries, config)
-    for start, end in macro_boundaries:
-        span = features[start:end]
+    macro_boundaries = _merge_undersized_leading_edge(features, macro_boundaries, config)
+    macro_boundaries = _split_leading_buildup(features, macro_boundaries, config)
+    macro_boundaries = _merge_silent_edges(features, macro_boundaries, config)
+    for index, (start, end, feature_start, feature_end) in enumerate(macro_boundaries):
+        # ``start``/``end`` describe the UI-visible section and may include
+        # absorbed digital silence. Scores must only represent the musical
+        # bars, so never let that silence dilute means or fabricate a slope.
+        span = features[feature_start:feature_end] or features[start:end]
         energy = _mean(span, ("master", "rms")); drums = _mean(span, ("stems", "drums", "activity")); bass = _mean(span, ("stems", "bass", "activity"))
         onset = _mean(span, ("master", "onset_density")); high = _mean(span, ("stems", "drums", "high_energy"))
         active = _mean(span, ("stems", "drums", "active")) + _mean(span, ("stems", "bass", "active")) + _mean(span, ("stems", "vocals", "active"))
         slope = (span[-1]["master"].get("rms", 0) - span[0]["master"].get("rms", 0)) if len(span) > 1 else 0.0
-        prior_change = change_scores[start] if start < len(change_scores) else 0.0
+        entry_drop = max(0, features[feature_start - 1]["master"].get("rms", 0) - span[0]["master"].get("rms", 0)) if feature_start > 0 else 0.0
+        prior_change = change_scores[feature_start] if feature_start < len(change_scores) else 0.0
         scores = {
             "intro": (1 - energy) * 0.5 + (1 - min(active, 1)) * 0.3 + (0.25 if start == 0 else 0),
             "outro": (1 - energy) * 0.4 + max(0, -slope) * 0.4 + (0.25 if end >= total else 0),
@@ -415,6 +544,20 @@ def classify_sections(features: list[dict], boundaries: list[int], change_scores
             "break": (1 - drums) * 0.35 + (1 - bass) * 0.3 + (1 - energy) * 0.25,
             "main": drums * 0.4 + bass * 0.35 + energy * 0.15 + (1 - min(1, abs(slope) * 3)) * 0.1,
         }
+        terminal_decay = max(entry_drop, max(0, -slope))
+        if index == len(macro_boundaries) - 1 and energy <= 0.5 and terminal_decay >= 0.05:
+            # A quiet final span earns an outro preference only when it was
+            # actually entered or sustained as a decay; scale it to that
+            # evidence so a weak transition cannot create high confidence.
+            scores["outro"] += min(0.3, terminal_decay * 0.6)
+        if index == 0 and slope >= 0.05:
+            # The leading span's own energy climbing across its span is
+            # direct evidence of a real buildup, regardless of which stem is
+            # doing the climbing -- unlike the "active" term above, this
+            # doesn't penalize a bass-first ramp just because bass already
+            # crosses the activity threshold before drums do. Same cap/scale
+            # as the outro bonus above, for the symmetric case.
+            scores["intro"] += min(0.3, slope * 0.6)
         ordered = sorted(scores.items(), key=lambda item: item[1], reverse=True)
         label, score = ordered[0]; margin = score - ordered[1][1]
         result.append({"label": label, "confidence": round(float(np.clip(score * 0.7 + margin * 0.3, 0, 1)), 3), "start_index": start, "end_index": end})
